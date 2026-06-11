@@ -8,9 +8,16 @@ import {
   watch,
 } from 'vue';
 import { useChat } from '../composables/useChat';
-import type { ChatSessionHistoryItem } from '../types';
+import { usePushCards } from '../composables/usePushCards';
+import type { ChatSessionHistoryItem, PushCardPayload } from '../types';
+import { createRuntimeSandbox } from '../utils/runtimeSandbox';
 
 type AssistantMode = 'dock' | 'collab' | 'immersive';
+type ScrollToBehavior = 'auto' | 'smooth';
+
+const DOCK_PROMPT_FIRST_DELAY_MS = 1800;
+const DOCK_PROMPT_INTERVAL_MS = 10000;
+const DOCK_PROMPT_VISIBLE_MS = 5200;
 
 const props = withDefaults(
   defineProps<{
@@ -35,9 +42,12 @@ const QUICK_ACTIONS = [
 const draft = ref('');
 const mode = ref<AssistantMode>('dock');
 const showHistoryPanel = ref(false);
+const dockOrbRef = ref<HTMLElement | null>(null);
+const pushCardLayerRef = ref<HTMLElement | null>(null);
 const panelRef = ref<HTMLElement | null>(null);
 const messagesRef = ref<HTMLElement | null>(null);
 const position = ref({ x: 0, y: 0 });
+const runtimeSandbox = createRuntimeSandbox();
 const dragState = {
   active: false,
   pointerId: -1,
@@ -53,11 +63,26 @@ const {
   sessionHistory,
   openSession,
   startNewSession,
-} = useChat(props.greeting);
+} = useChat(props.greeting, { sandbox: runtimeSandbox });
+
+const {
+  showPushCard,
+  closePushCard,
+  updatePosition: updatePushCardPosition,
+  cleanupPushCards,
+} = usePushCards({
+  anchorRef: dockOrbRef,
+  layerRef: pushCardLayerRef,
+  sandbox: runtimeSandbox,
+  openAssistant: openCollabMode,
+});
 
 const canSend = computed(() => draft.value.trim().length > 0 && !pending.value);
 const showHeroPanel = computed(
-  () => messages.value.length <= 1 && draft.value.trim().length === 0 && !pending.value,
+  () =>
+    messages.value.length <= 1 &&
+    draft.value.trim().length === 0 &&
+    !pending.value,
 );
 const historyItems = computed(() =>
   sessionHistory.value.map((item) => ({
@@ -68,19 +93,20 @@ const historyItems = computed(() =>
 
 const modeLabel = computed(() => {
   if (mode.value === 'immersive') {
-    return '沉浸式';
+    return '沉浸模式';
   }
 
   if (mode.value === 'collab') {
-    return '协作式';
+    return '协作模式';
   }
 
   return '待命中';
 });
 
 function openCollabMode() {
+  closePushCard('open-assistant');
   mode.value = 'collab';
-  requestAnimationFrame(() => {
+  runtimeSandbox.requestAnimationFrame(() => {
     ensurePosition();
     scrollToBottom('smooth');
   });
@@ -88,7 +114,7 @@ function openCollabMode() {
 
 function toggleImmersiveMode() {
   mode.value = mode.value === 'immersive' ? 'collab' : 'immersive';
-  requestAnimationFrame(() => {
+  runtimeSandbox.requestAnimationFrame(() => {
     ensurePosition();
     scrollToBottom('auto');
   });
@@ -97,6 +123,29 @@ function toggleImmersiveMode() {
 function minimizeToDock() {
   showHistoryPanel.value = false;
   mode.value = 'dock';
+}
+
+function revealDockPrompt() {
+  if (mode.value !== 'dock') {
+    closePushCard('manual');
+    return;
+  }
+
+  const payload: PushCardPayload<{ title: string; content: string }> = {
+    type: 'default',
+    data: {
+      title: '云宝助手',
+      content: '智能客服/盘古Doer已升级为云宝助手，欢迎体验!',
+    },
+    autoCloseMs: DOCK_PROMPT_VISIBLE_MS,
+  };
+
+  showPushCard(payload);
+}
+
+function startDockPromptLoop() {
+  runtimeSandbox.setTimeout(revealDockPrompt, DOCK_PROMPT_FIRST_DELAY_MS);
+  runtimeSandbox.setInterval(revealDockPrompt, DOCK_PROMPT_INTERVAL_MS);
 }
 
 function toggleHistoryPanel() {
@@ -229,7 +278,29 @@ function stopDragging(event?: PointerEvent) {
   dragState.pointerId = -1;
 }
 
-function scrollToBottom(behavior: ScrollBehavior) {
+function handleWindowPointerMove(event: Event) {
+  onGlobalPointerMove(event as PointerEvent);
+}
+
+function handleWindowPointerEnd(event: Event) {
+  stopDragging(event as PointerEvent);
+}
+
+function handlePushCardEvent(event: Event) {
+  const payload = (event as CustomEvent<PushCardPayload>).detail;
+  if (!payload) {
+    return;
+  }
+
+  if (mode.value !== 'dock') {
+    closePushCard('manual');
+    return;
+  }
+
+  showPushCard(payload);
+}
+
+function scrollToBottom(behavior: ScrollToBehavior) {
   const container = messagesRef.value;
   if (!container) {
     return;
@@ -260,7 +331,8 @@ watch(
   () => mode.value,
   (value) => {
     if (value !== 'dock') {
-      requestAnimationFrame(() => {
+      closePushCard('manual');
+      runtimeSandbox.requestAnimationFrame(() => {
         ensurePosition();
         scrollToBottom('auto');
       });
@@ -270,24 +342,46 @@ watch(
 
 onMounted(() => {
   ensurePosition();
-  window.addEventListener('resize', ensurePosition);
-  window.addEventListener('pointermove', onGlobalPointerMove);
-  window.addEventListener('pointerup', stopDragging);
-  window.addEventListener('pointercancel', stopDragging);
+  startDockPromptLoop();
+  runtimeSandbox.addEventListener(window, 'resize', ensurePosition);
+  runtimeSandbox.addEventListener(window, 'resize', updatePushCardPosition);
+  runtimeSandbox.addEventListener(
+    window,
+    'smart-assistant:push-card',
+    handlePushCardEvent,
+  );
+  runtimeSandbox.addEventListener(
+    window,
+    'pointermove',
+    handleWindowPointerMove,
+  );
+  runtimeSandbox.addEventListener(window, 'pointerup', handleWindowPointerEnd);
+  runtimeSandbox.addEventListener(
+    window,
+    'pointercancel',
+    handleWindowPointerEnd,
+  );
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', ensurePosition);
-  window.removeEventListener('pointermove', onGlobalPointerMove);
-  window.removeEventListener('pointerup', stopDragging);
-  window.removeEventListener('pointercancel', stopDragging);
+  cleanupPushCards();
+  runtimeSandbox.cleanup();
 });
 </script>
 
 <template>
   <div class="assistant-root">
+    <div ref="pushCardLayerRef" class="push-card-layer"></div>
+
     <Transition name="assistant-shell" mode="out-in" appear>
-      <button v-if="mode === 'dock'" key="dock" class="dock-orb" type="button" @click="openCollabMode">
+      <button
+        v-if="mode === 'dock'"
+        key="dock"
+        ref="dockOrbRef"
+        class="dock-orb"
+        type="button"
+        @click="openCollabMode"
+      >
         <span class="dock-orb-core"></span>
         <span class="dock-orb-ring"></span>
         <span class="dock-copy">
@@ -296,13 +390,20 @@ onBeforeUnmount(() => {
         </span>
       </button>
 
-      <section v-else key="panel" ref="panelRef" class="widget-shell"
-        :class="[`mode-${mode}`, { 'has-hero': showHeroPanel }]" :style="mode === 'collab'
-          ? {
-            transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
-          }
-          : undefined
-          ">
+      <section
+        v-else
+        key="panel"
+        ref="panelRef"
+        class="widget-shell"
+        :class="[`mode-${mode}`, { 'has-hero': showHeroPanel }]"
+        :style="
+          mode === 'collab'
+            ? {
+                transform: `translate3d(${position.x}px, ${position.y}px, 0)`,
+              }
+            : undefined
+        "
+      >
         <header class="widget-header" @pointerdown="onHeaderPointerDown">
           <div class="header-copy">
             <span class="eyebrow">{{ modeLabel }}</span>
@@ -314,14 +415,28 @@ onBeforeUnmount(() => {
             <span class="status" :data-pending="pending">
               {{ pending ? '正在生成' : '在线' }}
             </span>
-            <button class="icon-button" type="button" title="历史记录" @click="toggleHistoryPanel">
+            <button
+              class="icon-button"
+              type="button"
+              title="历史记录"
+              @click="toggleHistoryPanel"
+            >
               历史
             </button>
-            <button class="icon-button" type="button" :title="mode === 'immersive' ? '切回协作模式' : '切换沉浸模式'"
-              @click="toggleImmersiveMode">
+            <button
+              class="icon-button"
+              type="button"
+              :title="mode === 'immersive' ? '切回协作模式' : '切换沉浸模式'"
+              @click="toggleImmersiveMode"
+            >
               {{ mode === 'immersive' ? '协作' : '沉浸' }}
             </button>
-            <button class="icon-button ghost" type="button" title="收起" @click="minimizeToDock">
+            <button
+              class="icon-button ghost"
+              type="button"
+              title="收起"
+              @click="minimizeToDock"
+            >
               收起
             </button>
           </div>
@@ -334,20 +449,38 @@ onBeforeUnmount(() => {
               <h2>历史会话</h2>
             </div>
             <div class="history-actions">
-              <button class="icon-button" type="button" title="新建对话" @click="createNewConversation">
+              <button
+                class="icon-button"
+                type="button"
+                title="新建对话"
+                @click="createNewConversation"
+              >
                 新对话
               </button>
-              <button class="icon-button ghost" type="button" title="关闭历史记录" @click="toggleHistoryPanel">
+              <button
+                class="icon-button ghost"
+                type="button"
+                title="关闭历史记录"
+                @click="toggleHistoryPanel"
+              >
                 关闭
               </button>
             </div>
           </div>
 
           <div v-if="historyItems.length > 0" class="history-list">
-            <button v-for="item in historyItems" :key="item.id" class="history-item" :class="{ active: item.active }"
-              type="button" @click="openHistoryItem(item)">
+            <button
+              v-for="item in historyItems"
+              :key="item.id"
+              class="history-item"
+              :class="{ active: item.active }"
+              type="button"
+              @click="openHistoryItem(item)"
+            >
               <div class="history-item-top">
-                <span class="history-time">{{ formatHistoryTime(item.updatedAt) }}</span>
+                <span class="history-time">{{
+                  formatHistoryTime(item.updatedAt)
+                }}</span>
                 <span v-if="item.active" class="history-badge">当前</span>
               </div>
               <strong>{{ item.title }}</strong>
@@ -370,31 +503,56 @@ onBeforeUnmount(() => {
             </p>
           </div>
           <div class="quick-actions">
-            <button v-for="item in QUICK_ACTIONS" :key="item" class="quick-action" type="button"
-              @click="applyQuickAction(item)">
+            <button
+              v-for="item in QUICK_ACTIONS"
+              :key="item"
+              class="quick-action"
+              type="button"
+              @click="applyQuickAction(item)"
+            >
               {{ item }}
             </button>
           </div>
         </section>
 
         <main ref="messagesRef" class="messages">
-          <article v-for="message in messages" :key="message.id" class="message" :class="`role-${message.role}`"
-            :data-message-id="message.id">
+          <article
+            v-for="message in messages"
+            :key="message.id"
+            class="message"
+            :class="`role-${message.role}`"
+            :data-message-id="message.id"
+          >
             <div class="avatar">
               {{ message.role === 'assistant' ? 'AI' : '你' }}
             </div>
             <div class="bubble-area">
               <template v-if="message.answers && message.answers.length > 0">
-                <div class="agent-cards" :class="`agent-count-${message.answers.length}`">
-                  <div v-for="answer in message.answers" :key="answer.id" class="agent-card"
-                    :data-agent-id="answer.agentId">
+                <div
+                  class="agent-cards"
+                  :class="`agent-count-${message.answers.length}`"
+                >
+                  <div
+                    v-for="answer in message.answers"
+                    :key="answer.id"
+                    class="agent-card"
+                    :data-agent-id="answer.agentId"
+                  >
                     <div class="agent-card-header">
                       <span class="agent-tag">{{ answer.agentName }}</span>
-                      <span v-if="answer.streaming" class="agent-streaming-badge">生成中</span>
+                      <span
+                        v-if="answer.streaming"
+                        class="agent-streaming-badge"
+                        >生成中</span
+                      >
                     </div>
                     <div class="agent-card-body">
                       <p>{{ answer.content }}</p>
-                      <span v-if="answer.streaming" class="cursor" aria-hidden="true"></span>
+                      <span
+                        v-if="answer.streaming"
+                        class="cursor"
+                        aria-hidden="true"
+                      ></span>
                     </div>
                   </div>
                 </div>
@@ -402,7 +560,11 @@ onBeforeUnmount(() => {
               <template v-else>
                 <div class="bubble">
                   <p>{{ message.content }}</p>
-                  <span v-if="message.streaming" class="cursor" aria-hidden="true"></span>
+                  <span
+                    v-if="message.streaming"
+                    class="cursor"
+                    aria-hidden="true"
+                  ></span>
                 </div>
               </template>
             </div>
@@ -410,12 +572,26 @@ onBeforeUnmount(() => {
         </main>
 
         <footer class="composer">
-          <textarea v-model="draft" class="composer-input" :placeholder="placeholder" rows="5" @keydown="onKeydown" />
+          <textarea
+            v-model="draft"
+            class="composer-input"
+            :placeholder="placeholder"
+            rows="5"
+            @keydown="onKeydown"
+          />
           <div class="composer-actions">
             <p class="composer-tip">
-              {{ pending ? '内容正在逐字流入中...' : 'Enter 发送，Shift + Enter 换行' }}
+              {{
+                pending
+                  ? '内容正在逐字流入中...'
+                  : 'Enter 发送，Shift + Enter 换行'
+              }}
             </p>
-            <button class="send-button" :disabled="!canSend" @click="handleSend">
+            <button
+              class="send-button"
+              :disabled="!canSend"
+              @click="handleSend"
+            >
               {{ pending ? '生成中...' : '发送' }}
             </button>
           </div>
@@ -429,16 +605,22 @@ onBeforeUnmount(() => {
 :host {
   --sa-font-family:
     'PingFang SC', 'Microsoft YaHei', 'Segoe UI', 'Helvetica Neue', sans-serif;
-  --sa-bg-1: #09111f;
-  --sa-bg-2: #132238;
-  --sa-panel-border: rgba(148, 163, 184, 0.18);
-  --sa-text: #ecf7ff;
-  --sa-text-soft: #9ab0c9;
-  --sa-brand: #6ee7f9;
-  --sa-brand-warm: #f9c66e;
-  --sa-assistant-bubble: rgba(10, 18, 32, 0.88);
-  --sa-user-bubble: linear-gradient(135deg, #fff6d8, #ffe8a3);
-  --sa-shadow: 0 28px 120px rgba(1, 8, 20, 0.34);
+  --sa-ink: #172033;
+  --sa-ink-strong: #0f172a;
+  --sa-text: #f8fbff;
+  --sa-text-soft: #9aa8ba;
+  --sa-muted: #64748b;
+  --sa-brand: #1fb6a6;
+  --sa-brand-strong: #0f766e;
+  --sa-brand-soft: rgba(31, 182, 166, 0.16);
+  --sa-accent: #f59e0b;
+  --sa-accent-soft: rgba(245, 158, 11, 0.18);
+  --sa-panel-border: rgba(226, 232, 240, 0.58);
+  --sa-assistant-bubble: rgba(255, 255, 255, 0.92);
+  --sa-user-bubble: linear-gradient(135deg, #0f766e, #1fb6a6);
+  --sa-surface: rgba(255, 255, 255, 0.86);
+  --sa-surface-strong: rgba(255, 255, 255, 0.96);
+  --sa-shadow: 0 24px 80px rgba(15, 23, 42, 0.2);
   display: block;
   font-family: var(--sa-font-family);
   color: var(--sa-text);
@@ -458,6 +640,7 @@ onBeforeUnmount(() => {
 }
 
 .dock-orb,
+.push-card-host,
 .widget-shell {
   pointer-events: auto;
 }
@@ -468,60 +651,196 @@ onBeforeUnmount(() => {
   bottom: 24px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-width: 92px;
-  padding: 12px 16px 12px 12px;
-  border: 0;
+  gap: 12px;
+  min-width: 156px;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid rgba(226, 232, 240, 0.82);
   border-radius: 999px;
-  color: var(--sa-text);
+  color: var(--sa-ink);
   cursor: pointer;
-  background:
-    radial-gradient(circle at 25% 25%, rgba(249, 198, 110, 0.42), transparent 34%),
-    linear-gradient(135deg, rgba(17, 34, 56, 0.96), rgba(8, 17, 31, 0.96));
-  box-shadow: var(--sa-shadow);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 18px 48px rgba(15, 23, 42, 0.18),
+    0 2px 10px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(18px);
   transition:
     transform 0.22s ease,
-    box-shadow 0.22s ease;
+    box-shadow 0.22s ease,
+    border-color 0.22s ease;
 }
 
 .dock-orb:hover {
   transform: translateY(-2px) scale(1.01);
-  box-shadow: 0 30px 90px rgba(4, 12, 28, 0.42);
+  border-color: rgba(31, 182, 166, 0.42);
+  box-shadow:
+    0 24px 58px rgba(15, 23, 42, 0.2),
+    0 0 0 5px rgba(31, 182, 166, 0.08);
 }
 
 .dock-orb-core,
 .dock-orb-ring {
-  position: absolute;
-  inset: 10px auto 10px 10px;
-  width: 48px;
+  width: 46px;
+  height: 46px;
   border-radius: 999px;
 }
 
 .dock-orb-core {
-  background:
-    radial-gradient(circle at 30% 30%, #fef3c7, #6ee7f9 48%, #2563eb 100%);
+  position: relative;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: linear-gradient(135deg, #0f766e, #1fb6a6 58%, #f59e0b);
   box-shadow:
-    inset 0 0 18px rgba(255, 255, 255, 0.36),
-    0 0 30px rgba(34, 195, 238, 0.42);
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 10px 24px rgba(15, 118, 110, 0.28);
+}
+
+.dock-orb-core::after {
+  content: 'AI';
+  font-size: 13px;
+  font-weight: 800;
 }
 
 .dock-orb-ring {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  animation: pulse 2.6s ease-out infinite;
+  position: absolute;
+  left: 10px;
+  border: 1px solid rgba(31, 182, 166, 0.3);
+  animation: pulse 2.8s ease-out infinite;
 }
 
 .dock-copy {
   display: grid;
-  margin-left: 50px;
+  gap: 2px;
   text-align: left;
 }
 
 .dock-copy strong {
   font-size: 15px;
+  color: var(--sa-ink-strong);
 }
 
 .dock-copy small {
-  color: var(--sa-text-soft);
+  max-width: 110px;
+  overflow: hidden;
+  color: var(--sa-muted);
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.push-card-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.push-card-host {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  will-change: transform;
+}
+
+.push-card-host[data-state='measuring'] {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.push-card-host[data-state='entering'] {
+  opacity: 0;
+}
+
+.push-card-host[data-state='active'] {
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.push-card-host[data-state='leaving'] {
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.push-card-host[data-state='entering'] > *,
+.push-card-host[data-state='leaving'] > * {
+  transform: translateX(8px) scale(0.98);
+}
+
+.push-card-host[data-state='active'] > * {
+  transform: translateX(0) scale(1);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.push-card-default {
+  position: relative;
+  display: block;
+  width: min(310px, calc(100vw - 32px));
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 8px;
+  padding: 34px 36px 32px;
+  color: var(--sa-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 18px 44px rgba(15, 23, 42, 0.14),
+    0 4px 16px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(18px);
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.push-card-default::after {
+  position: absolute;
+  top: 50%;
+  right: -11px;
+  width: 22px;
+  height: 22px;
+  border-top: 1px solid rgba(226, 232, 240, 0.9);
+  border-right: 1px solid rgba(226, 232, 240, 0.9);
+  content: '';
+  background: rgba(255, 255, 255, 0.96);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.push-card-host[data-placement='top'] .push-card-default::after {
+  top: auto;
+  right: 42px;
+  bottom: -11px;
+  transform: rotate(135deg);
+}
+
+.push-card-default:hover {
+  transform: translateY(-2px);
+  border-color: rgba(31, 182, 166, 0.36);
+  box-shadow:
+    0 22px 52px rgba(15, 23, 42, 0.16),
+    0 0 0 4px rgba(31, 182, 166, 0.08);
+}
+
+.push-card-default strong,
+.push-card-default span {
+  position: relative;
+  z-index: 1;
+  display: block;
+}
+
+.push-card-default strong {
+  margin-bottom: 10px;
+  color: var(--sa-ink-strong);
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.push-card-default span {
+  color: var(--sa-muted);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 .assistant-shell-enter-active,
@@ -556,17 +875,21 @@ onBeforeUnmount(() => {
   min-height: 0;
   max-height: calc(100dvh - 24px);
   border: 1px solid var(--sa-panel-border);
-  border-radius: 30px;
+  border-radius: 26px;
   overflow: hidden;
+  color: var(--sa-ink);
   background:
-    radial-gradient(circle at top right, rgba(110, 231, 249, 0.18), transparent 26%),
-    radial-gradient(circle at bottom left, rgba(249, 198, 110, 0.12), transparent 28%),
-    linear-gradient(180deg, rgba(19, 34, 56, 0.98), rgba(9, 17, 31, 0.98));
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.96),
+      rgba(244, 248, 251, 0.92)
+    ),
+    #f8fafc;
   box-shadow: var(--sa-shadow);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(22px);
 }
 
-.widget-shell>* {
+.widget-shell > * {
   min-width: 0;
 }
 
@@ -654,9 +977,15 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 22px 22px 18px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent);
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+  background:
+    linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.92),
+      rgba(240, 253, 250, 0.76)
+    ),
+    var(--sa-surface-strong);
   cursor: grab;
 }
 
@@ -681,13 +1010,15 @@ onBeforeUnmount(() => {
 }
 
 .header-copy h1 {
-  font-size: 24px;
+  color: var(--sa-ink-strong);
+  font-size: 22px;
   line-height: 1.15;
 }
 
 .header-copy p {
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
   font-size: 13px;
+  line-height: 1.55;
 }
 
 .header-actions {
@@ -707,9 +1038,10 @@ onBeforeUnmount(() => {
 .history-kicker {
   margin: 0;
   font-size: 12px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0;
   text-transform: uppercase;
-  color: var(--sa-brand);
+  color: var(--sa-brand-strong);
+  font-weight: 800;
 }
 
 .status,
@@ -722,29 +1054,56 @@ onBeforeUnmount(() => {
 }
 
 .status {
-  padding: 7px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
   font-size: 12px;
-  color: #dbeafe;
-  background: rgba(7, 14, 26, 0.74);
-  border: 1px solid rgba(110, 231, 249, 0.16);
+  color: var(--sa-brand-strong);
+  background: var(--sa-brand-soft);
+  border: 1px solid rgba(31, 182, 166, 0.22);
+}
+
+.status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 4px rgba(31, 182, 166, 0.12);
 }
 
 .status[data-pending='true'] {
-  color: #082f49;
-  background: linear-gradient(135deg, #fce7a5, #6ee7f9);
+  color: #92400e;
+  background: var(--sa-accent-soft);
+  border-color: rgba(245, 158, 11, 0.28);
 }
 
 .icon-button {
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  padding: 9px 12px;
+  border: 1px solid rgba(203, 213, 225, 0.78);
+  padding: 8px 11px;
   font: inherit;
-  color: var(--sa-text);
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--sa-ink);
+  background: rgba(255, 255, 255, 0.78);
   cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    background 0.18s ease,
+    color 0.18s ease;
+}
+
+.icon-button:hover,
+.quick-action:hover,
+.history-item:hover {
+  transform: translateY(-1px);
+  border-color: rgba(31, 182, 166, 0.42);
+  background: rgba(240, 253, 250, 0.9);
 }
 
 .icon-button.ghost {
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
 }
 
 .history-panel {
@@ -757,10 +1116,11 @@ onBeforeUnmount(() => {
   width: min(320px, calc(100% - 36px));
   max-height: min(520px, calc(100% - 120px));
   padding: 18px;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 24px;
-  background: rgba(7, 14, 26, 0.96);
-  box-shadow: 0 28px 80px rgba(1, 8, 20, 0.34);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 22px;
+  color: var(--sa-ink);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.18);
   backdrop-filter: blur(20px);
 }
 
@@ -773,6 +1133,7 @@ onBeforeUnmount(() => {
 
 .history-header h2 {
   margin: 6px 0 0;
+  color: var(--sa-ink-strong);
   font-size: 20px;
 }
 
@@ -789,17 +1150,21 @@ onBeforeUnmount(() => {
   gap: 6px;
   width: 100%;
   padding: 14px 15px;
-  border: 1px solid rgba(148, 163, 184, 0.12);
-  border-radius: 18px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 16px;
   text-align: left;
-  color: var(--sa-text);
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--sa-ink);
+  background: rgba(248, 250, 252, 0.86);
   cursor: pointer;
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    background 0.18s ease;
 }
 
 .history-item.active {
-  border-color: rgba(110, 231, 249, 0.5);
-  background: rgba(110, 231, 249, 0.08);
+  border-color: rgba(31, 182, 166, 0.45);
+  background: rgba(240, 253, 250, 0.96);
 }
 
 .history-item-top {
@@ -822,20 +1187,20 @@ onBeforeUnmount(() => {
 
 .history-item small,
 .history-meta {
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
   line-height: 1.5;
 }
 
 .history-time {
-  color: var(--sa-brand-warm);
+  color: var(--sa-accent);
   font-size: 12px;
 }
 
 .history-badge {
   padding: 2px 8px;
   font-size: 11px;
-  color: #082f49;
-  background: linear-gradient(135deg, #fce7a5, #6ee7f9);
+  color: var(--sa-brand-strong);
+  background: var(--sa-brand-soft);
 }
 
 .history-meta {
@@ -844,7 +1209,7 @@ onBeforeUnmount(() => {
 
 .history-empty {
   padding: 12px 0 4px;
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
   line-height: 1.7;
 }
 
@@ -852,11 +1217,15 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 20px;
   align-content: start;
-  padding: 24px 22px 20px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  padding: 22px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.78);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.04), transparent),
-    radial-gradient(circle at top left, rgba(110, 231, 249, 0.08), transparent 42%);
+    linear-gradient(
+      135deg,
+      rgba(240, 253, 250, 0.86),
+      rgba(255, 251, 235, 0.68)
+    ),
+    #ffffff;
 }
 
 .hero-copy {
@@ -870,15 +1239,16 @@ onBeforeUnmount(() => {
 }
 
 .hero-copy h2 {
-  font-size: 28px;
-  line-height: 1.15;
-  letter-spacing: -0.03em;
+  color: var(--sa-ink-strong);
+  font-size: 24px;
+  line-height: 1.22;
+  letter-spacing: 0;
 }
 
 .hero-text {
   font-size: 14px;
   line-height: 1.7;
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
 }
 
 .quick-actions {
@@ -888,25 +1258,36 @@ onBeforeUnmount(() => {
 }
 
 .quick-action {
-  border: 1px solid rgba(249, 198, 110, 0.2);
+  border: 1px solid rgba(203, 213, 225, 0.82);
   padding: 10px 14px;
   font: inherit;
-  color: var(--sa-text);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--sa-ink);
+  background: rgba(255, 255, 255, 0.78);
   cursor: pointer;
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    background 0.18s ease;
 }
 
 .messages {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
   min-height: 0;
   height: 100%;
   padding: 20px 22px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: rgba(110, 231, 249, 0.34) transparent;
+  scrollbar-color: rgba(31, 182, 166, 0.38) transparent;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(248, 250, 252, 0.35),
+      rgba(255, 255, 255, 0.12)
+    ),
+    rgba(248, 250, 252, 0.6);
 }
 
 .message {
@@ -960,19 +1341,20 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 14px 15px;
-  border-radius: 18px;
-  border: 1px solid rgba(148, 163, 184, 0.12);
+  padding: 15px;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.82);
   background: var(--sa-assistant-bubble);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
   min-width: 0;
 }
 
 .agent-card[data-agent-id='planner'] {
-  border-color: rgba(110, 231, 249, 0.25);
+  border-color: rgba(31, 182, 166, 0.28);
 }
 
 .agent-card[data-agent-id='reviewer'] {
-  border-color: rgba(249, 198, 110, 0.25);
+  border-color: rgba(245, 158, 11, 0.28);
 }
 
 .agent-card-header {
@@ -991,25 +1373,26 @@ onBeforeUnmount(() => {
 }
 
 .agent-card[data-agent-id='planner'] .agent-tag {
-  color: #082f49;
-  background: linear-gradient(135deg, rgba(110, 231, 249, 0.7), rgba(56, 189, 248, 0.7));
+  color: var(--sa-brand-strong);
+  background: rgba(31, 182, 166, 0.14);
 }
 
 .agent-card[data-agent-id='reviewer'] .agent-tag {
-  color: #4a2d00;
-  background: linear-gradient(135deg, rgba(249, 198, 110, 0.7), rgba(252, 231, 165, 0.7));
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.14);
 }
 
 .agent-streaming-badge {
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
-  color: #082f49;
-  background: linear-gradient(135deg, #fce7a5, #6ee7f9);
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.16);
   animation: badge-pulse 1.6s ease-in-out infinite;
 }
 
 .agent-card-body {
+  color: var(--sa-ink);
   line-height: 1.78;
   font-size: 14px;
 }
@@ -1025,15 +1408,18 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 40px;
   height: 40px;
-  border-radius: 15px;
+  border-radius: 14px;
   font-size: 13px;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--sa-brand-strong);
+  background: rgba(31, 182, 166, 0.12);
+  border: 1px solid rgba(31, 182, 166, 0.16);
 }
 
 .role-user .avatar {
-  color: #5f3700;
-  background: rgba(255, 243, 199, 0.94);
+  color: #ffffff;
+  background: linear-gradient(135deg, #0f766e, #1fb6a6);
+  border-color: rgba(31, 182, 166, 0.22);
 }
 
 .bubble {
@@ -1041,18 +1427,21 @@ onBeforeUnmount(() => {
   width: fit-content;
   max-width: min(100%, 85%);
   padding: 15px 16px;
-  border-radius: 22px;
+  border-radius: 18px;
   line-height: 1.78;
   font-size: 14px;
-  border: 1px solid rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(226, 232, 240, 0.82);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
 }
 
 .role-user .bubble {
-  color: #4a2d00;
+  color: #ffffff;
   background: var(--sa-user-bubble);
+  border-color: rgba(15, 118, 110, 0.16);
 }
 
 .role-assistant .bubble {
+  color: var(--sa-ink);
   background: var(--sa-assistant-bubble);
 }
 
@@ -1069,7 +1458,7 @@ onBeforeUnmount(() => {
   margin-left: 4px;
   vertical-align: text-bottom;
   border-radius: 999px;
-  background: linear-gradient(180deg, #fce7a5, #6ee7f9);
+  background: linear-gradient(180deg, var(--sa-accent), var(--sa-brand));
   animation: blink 0.9s steps(2, jump-none) infinite;
 }
 
@@ -1079,9 +1468,9 @@ onBeforeUnmount(() => {
   align-content: start;
   min-height: 0;
   padding: 18px 22px 22px;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-  background: rgba(4, 11, 22, 0.46);
-  box-shadow: 0 -18px 40px rgba(4, 11, 22, 0.16);
+  border-top: 1px solid rgba(226, 232, 240, 0.78);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 -18px 40px rgba(15, 23, 42, 0.05);
   backdrop-filter: blur(18px);
 }
 
@@ -1091,25 +1480,26 @@ onBeforeUnmount(() => {
   max-height: min(220px, 32dvh);
   resize: none;
   overflow: auto;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 22px;
+  border: 1px solid rgba(203, 213, 225, 0.86);
+  border-radius: 18px;
   padding: 15px 16px;
   font: inherit;
   line-height: 1.7;
-  color: var(--sa-text);
-  background: rgba(8, 17, 31, 0.86);
+  color: var(--sa-ink);
+  background: rgba(248, 250, 252, 0.92);
   outline: none;
   scrollbar-width: thin;
-  scrollbar-color: rgba(249, 198, 110, 0.32) transparent;
+  scrollbar-color: rgba(31, 182, 166, 0.38) transparent;
 }
 
 .composer-input::placeholder {
-  color: var(--sa-text-soft);
+  color: #94a3b8;
 }
 
 .composer-input:focus {
-  border-color: rgba(110, 231, 249, 0.45);
-  box-shadow: 0 0 0 4px rgba(110, 231, 249, 0.1);
+  border-color: rgba(31, 182, 166, 0.5);
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(31, 182, 166, 0.12);
 }
 
 .composer-actions {
@@ -1121,7 +1511,7 @@ onBeforeUnmount(() => {
 
 .composer-tip {
   margin: 0;
-  color: var(--sa-text-soft);
+  color: var(--sa-muted);
   font-size: 12px;
 }
 
@@ -1131,9 +1521,19 @@ onBeforeUnmount(() => {
   padding: 12px 18px;
   font: inherit;
   font-weight: 700;
-  color: #082f49;
+  color: #ffffff;
   cursor: pointer;
-  background: linear-gradient(135deg, #fce7a5, #6ee7f9 52%, #38bdf8);
+  background: linear-gradient(135deg, #0f766e, #1fb6a6);
+  box-shadow: 0 12px 24px rgba(15, 118, 110, 0.22);
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.send-button:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: 0 16px 30px rgba(15, 118, 110, 0.26);
 }
 
 .send-button:disabled {
@@ -1164,11 +1564,11 @@ onBeforeUnmount(() => {
 
 .messages::-webkit-scrollbar-thumb,
 .history-list::-webkit-scrollbar-thumb {
-  background-color: rgba(110, 231, 249, 0.34);
+  background-color: rgba(31, 182, 166, 0.38);
 }
 
 .composer-input::-webkit-scrollbar-thumb {
-  background-color: rgba(249, 198, 110, 0.32);
+  background-color: rgba(31, 182, 166, 0.32);
 }
 
 @keyframes blink {
@@ -1178,7 +1578,6 @@ onBeforeUnmount(() => {
 }
 
 @keyframes badge-pulse {
-
   0%,
   100% {
     opacity: 1;
@@ -1270,6 +1669,18 @@ onBeforeUnmount(() => {
   .dock-orb {
     right: 16px;
     bottom: 16px;
+  }
+
+  .push-card-default {
+    padding: 22px 24px;
+  }
+
+  .push-card-default strong {
+    font-size: 19px;
+  }
+
+  .push-card-default span {
+    font-size: 14px;
   }
 
   .widget-shell,

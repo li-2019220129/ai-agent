@@ -1,75 +1,97 @@
 # Smart Assistant Widget
 
-一个基于 Vue 3 + TypeScript 的智能助手插件示例，目标是以 Web Component 的形式嵌入任意网页，同时具备以下能力：
+一个基于 Vue 3 + TypeScript + Vite Library Mode 的智能助手组件。项目将助手封装为 Web Component，支持以脚本或自定义标签的方式嵌入任意宿主页面，并通过 Shadow DOM 隔离组件结构与样式。
 
-- 使用 `defineCustomElement` + `Shadow DOM` 做 DOM 和 CSS 隔离
-- 支持作为独立脚本挂载到任意宿主页面
-- 支持聊天输入和 mock 流式输出
-- 采用可扩展架构，方便后续替换为真实模型接口
+当前版本已经从单路 mock 对话扩展为本地 Express 服务端 + `fetch` ReadableStream + NDJSON 协议的双 Agent 流式输出示例，适合用来展示“可嵌入 AI 助手”的完整前端工程能力。
 
-## 1. 技术方案
+## 核心能力
 
-核心选择：
+- Web Component 封装：使用 `defineCustomElement` 输出 `<smart-assistant-widget>`，降低第三方页面接入成本。
+- 样式隔离：通过 Shadow DOM 隔离组件 DOM 和 CSS，减少宿主页面全局样式污染。
+- 多形态交互：支持悬浮小球、协作浮层、沉浸式面板三种状态，并支持协作浮层拖拽。
+- 流式响应：前端使用 `ReadableStream` 逐行解析 NDJSON，服务端按字符分片返回，模拟大模型实时生成。
+- 多 Agent 展示：同一次用户提问下支持多个 Agent 并行输出，每个 Agent 独立卡片、独立完成态。
+- 会话历史：基于 `localStorage` 保存最近会话，支持历史列表、切换会话和新建对话。
+- 库模式构建：输出 ES Module 和 IIFE 两种产物，兼顾工程化引入和普通网页脚本接入。
 
-- 框架：Vue 3
-- 语言：TypeScript
-- 构建：Vite Library Mode
-- 隔离方案：Vue Custom Element（Web Component）+ Shadow DOM
+## 技术栈
 
-为什么这样选：
+- 前端：Vue 3、TypeScript、Vite、Vue Custom Element
+- 服务端：Express、NDJSON 流式响应
+- 工程化：ESLint、Prettier、vue-tsc、Vite Library Mode
 
-- `Shadow DOM` 可以天然隔离宿主页面的样式污染
-- Web Component 能让你的插件通过一个自定义标签直接嵌入任意页面
-- Vue 负责组件开发体验，后续扩展状态管理、UI、网络层都更顺手
-
-## 2. 目录结构
+## 目录结构
 
 ```txt
-src/
-  demo.ts                         # 本地宿主页演示
-  lib/
-    index.ts                      # 对外注册与挂载 API
-    types.ts                      # 类型定义
-    services/
-      mockStream.ts               # mock 流式输出服务
-    composables/
-      useChat.ts                  # 聊天状态管理
-    components/
-      SmartAssistant.ce.vue       # Web Component 根组件
+.
+├─ server/
+│  └─ index.js                         # 本地流式聊天服务，返回 NDJSON chunk
+├─ src/
+│  ├─ demo.ts                          # 本地宿主页演示
+│  └─ lib/
+│     ├─ index.ts                      # 对外注册与挂载 API
+│     ├─ types.ts                      # 组件、消息、流式协议类型
+│     ├─ components/
+│     │  └─ SmartAssistant.ce.vue      # Web Component 根组件
+│     ├─ composables/
+│     │  └─ useChat.ts                 # 消息发送、流式拼接、会话历史
+│     ├─ services/
+│     │  ├─ chatStream.ts              # fetch + ReadableStream 协议解析
+│     │  └─ mockStream.ts              # 早期纯前端 mock 流式服务
+│     └─ utils/
+│        └─ id.ts                      # 简单 ID 生成
+├─ docs/
+│  └─ project-experience.md            # 简历/面试项目经历提炼
+└─ dist/                               # 构建产物
 ```
 
-## 3. 本地启动
+## 本地运行
 
-先安装依赖：
+安装依赖：
 
 ```bash
 npm install
 ```
 
-启动开发环境：
+同时启动前端和本地服务端：
 
 ```bash
 npm run dev
 ```
 
-打开浏览器访问 Vite 本地地址，即可看到宿主页嵌入效果。
+默认会启动：
 
-## 4. 打包
+- Vite 前端开发服务：通常为 `http://localhost:5173`
+- Express 流式接口服务：`http://localhost:3001`
+
+Vite 已配置 `/api` 代理到本地 Express 服务，因此前端会请求 `/api/chat`。
+
+## 常用脚本
+
+```bash
+npm run dev          # 同时启动前端和服务端
+npm run dev:client   # 只启动 Vite
+npm run dev:server   # 只启动 Express 流式服务
+npm run typecheck    # TypeScript 类型检查
+npm run lint         # ESLint 检查
+npm run format       # Prettier 格式化
+npm run build        # 构建库产物
+```
+
+## 构建与接入
+
+执行：
 
 ```bash
 npm run build
 ```
 
-输出目录为 `dist/`，会生成：
+输出：
 
-- `smart-assistant-widget.es.js`
-- `smart-assistant-widget.iife.js`
+- `dist/smart-assistant-widget.es.js`
+- `dist/smart-assistant-widget.iife.js`
 
-如果你的目标是嵌入第三方网页，通常优先用 `iife` 版本。
-
-## 5. 嵌入任意网页
-
-### 方式 A：直接引入打包后的脚本
+### 方式 A：调用挂载 API
 
 ```html
 <script src="./dist/smart-assistant-widget.iife.js"></script>
@@ -77,14 +99,14 @@ npm run build
 <script>
   SmartAssistantWidget.mountSmartAssistant({
     container: '#assistant-root',
-    title: '客服助手',
+    title: '站内智能助手',
     greeting: '你好，我可以帮助你解答当前页面的问题。',
     placeholder: '请输入你的问题',
   });
 </script>
 ```
 
-### 方式 B：手动写标签
+### 方式 B：使用自定义标签
 
 ```html
 <script src="./dist/smart-assistant-widget.iife.js"></script>
@@ -93,83 +115,37 @@ npm run build
 </script>
 
 <smart-assistant-widget
-  title="客服助手"
+  title="站内智能助手"
   greeting="你好，我是嵌入页面中的智能助手。"
   placeholder="请输入内容"
 ></smart-assistant-widget>
 ```
 
-## 6. 当前的流式 mock 设计
+## 流式协议
 
-`src/lib/services/mockStream.ts` 里使用 `AsyncGenerator` 模拟服务端逐片返回内容：
+服务端使用 `application/x-ndjson` 返回逐行 JSON，每一行都是一个事件：
 
-- 每隔一段时间返回一个 `chunk`
-- 最后返回一个 `done`
-- UI 层只关心“不断收到片段并拼接”
-
-这样后续替换成真实接口会非常顺：
-
-- 如果你接 `fetch + ReadableStream`，保持输出 chunk 即可
-- 如果你接 `SSE`，把每次事件映射为 chunk 即可
-- 如果你接 `WebSocket`，把每次消息映射为 chunk 即可
-
-## 7. 后续接真实接口的建议
-
-推荐把 `mockStream.ts` 抽象成统一聊天服务接口，例如：
-
-```ts
-export interface ChatStreamService {
-  stream(
-    input: string,
-  ): AsyncGenerator<{ type: 'chunk' | 'done'; content?: string }>;
-}
+```json
+{"type":"chunk","agentId":"planner","agentName":"Agent 1","field":"content","content":"你"}
+{"type":"done","agentId":"planner","agentName":"Agent 1"}
+{"type":"done"}
 ```
 
-然后：
+前端在 `src/lib/services/chatStream.ts` 中读取 `response.body.getReader()`，用 `TextDecoder` 解码并按换行切分，再把每个事件交给 `useChat` 更新对应 Agent 卡片。
 
-- 开发环境使用 `MockChatStreamService`
-- 生产环境切换到 `SseChatStreamService` 或 `FetchStreamChatService`
+这种设计的好处是 UI 不关心底层来自 mock、SSE、Fetch Stream 还是网关聚合，只需要消费统一的 `StreamChunk` 事件。
 
-这样可以做到：
+## 架构分层
 
-- UI 代码不变
-- 状态管理不变
-- 只替换数据源实现
+1. 表现层：`SmartAssistant.ce.vue` 负责组件状态、布局、拖拽、模式切换和消息渲染。
+2. 应用层：`useChat.ts` 负责发送消息、消费流式事件、维护 pending 状态、管理会话历史。
+3. 协议层：`chatStream.ts` 负责网络请求和 NDJSON 解析，向上暴露 `AsyncGenerator<StreamChunk>`。
+4. 服务层：`server/index.js` 模拟多 Agent 的分片输出，后续可替换为真实模型服务或 AI 网关。
 
-## 8. 架构建议
+## 后续可扩展方向
 
-推荐分三层：
-
-1. 表现层：Vue 组件，只负责展示和事件交互
-2. 应用层：`useChat`，负责消息状态、发送逻辑、pending 状态
-3. 基础设施层：`mockStream` 或未来的真实接口实现
-
-这样做的好处：
-
-- 流式协议切换成本低
-- 更容易测试
-- 后续要加“会话记录”“快捷问题”“多主题”“鉴权 token”时不会挤在一个组件里
-
-## 9. 这套方案的隔离边界
-
-已经隔离：
-
-- 组件 DOM 结构
-- 大部分 CSS
-- 宿主页字体、按钮、段落等全局样式污染
-
-仍需注意：
-
-- 浏览器层面的全局能力，比如 `window`、网络请求、全局事件，仍然是共享的
-- 如果未来要更强隔离，比如 JS 运行时隔离，可以考虑 iframe，但开发复杂度会更高
-
-## 10. 为什么不直接用 iframe
-
-iframe 的隔离更强，但代价也更高：
-
-- 通信更复杂
-- 高度自适应更麻烦
-- 样式协同更不自然
-- SEO 和页面集成感更弱
-
-对于“页面内嵌的智能助手面板”这类场景，Web Component 通常是更平衡的选择。
+- 接入真实大模型接口，将本地 mock Agent 替换为真实并发请求。
+- 增加 `AbortController`，支持中断生成。
+- 引入鉴权参数、租户参数和请求上下文，支持真实业务页面接入。
+- 将历史会话从 `localStorage` 升级到后端持久化。
+- 为流式协议补充来源引用、token 用量、耗时、错误事件等字段。

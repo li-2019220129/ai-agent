@@ -4,14 +4,18 @@ import type {
   AssistantAnswer,
   ChatMessage,
   ChatSessionHistoryItem,
-  StreamChunk,
 } from '../types';
 import { createId } from '../utils/id';
+import type { RuntimeSandbox } from '../utils/runtimeSandbox';
 
 const CURRENT_SESSION_STORAGE_KEY = 'smart-assistant-current-session-id';
 const SESSION_STORAGE_KEY = 'smart-assistant-history-sessions';
 const FALLBACK_SESSION_TITLE = '新对话';
 const SESSION_LIMIT = 30;
+
+interface UseChatOptions {
+  sandbox?: RuntimeSandbox;
+}
 
 interface StoredChatSession {
   id: string;
@@ -20,7 +24,7 @@ interface StoredChatSession {
   messages: ChatMessage[];
 }
 
-export function useChat(initialGreeting: string) {
+export function useChat(initialGreeting: string, options: UseChatOptions = {}) {
   const bootstrap = loadInitialState(initialGreeting);
   const messages = ref<ChatMessage[]>(bootstrap.messages);
   const pending = ref(false);
@@ -78,6 +82,8 @@ export function useChat(initialGreeting: string) {
 
     messages.value.push(assistantMessage);
     pending.value = true;
+    const requestController =
+      options.sandbox?.createAbortController() ?? new AbortController();
 
     function ensureAnswer(agentId: string, agentName: string): AssistantAnswer {
       let answer = assistantMessage.answers!.find((a) => a.agentId === agentId);
@@ -97,7 +103,11 @@ export function useChat(initialGreeting: string) {
     }
 
     try {
-      for await (const part of createChatStream(trimmed)) {
+      for await (const part of createChatStream(
+        trimmed,
+        2,
+        requestController.signal,
+      )) {
         if (part.type === 'chunk') {
           const agentId = part.agentId ?? 'default';
           const agentName = part.agentName ?? 'AI';
@@ -125,11 +135,12 @@ export function useChat(initialGreeting: string) {
           assistantMessage.streaming = false;
         }
       }
-    } catch {
-      if (assistantMessage.answers!.length === 0) {
+    } catch (error) {
+      if (!isAbortError(error) && assistantMessage.answers!.length === 0) {
         assistantMessage.content = '服务暂时不可用，请确认后端服务已经启动。';
       }
     } finally {
+      options.sandbox?.releaseAbortController(requestController);
       assistantMessage.streaming = false;
       for (const answer of assistantMessage.answers ?? []) {
         answer.streaming = false;
@@ -175,6 +186,10 @@ export function useChat(initialGreeting: string) {
     openSession,
     startNewSession,
   };
+}
+
+function isAbortError(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError';
 }
 
 function loadInitialState(initialGreeting: string) {

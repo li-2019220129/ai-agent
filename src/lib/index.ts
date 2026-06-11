@@ -1,5 +1,6 @@
 import { defineCustomElement } from 'vue';
 import SmartAssistantElement from './components/SmartAssistant.ce.vue';
+export { registerPushCardRenderer } from './composables/usePushCards';
 import type { WidgetMountOptions } from './types';
 
 export * from './types';

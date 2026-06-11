@@ -37,6 +37,39 @@ export interface StreamChunk {
   source?: string[];
 }
 
+export type PushCardPlacement = 'left' | 'top';
+
+export type PushCardCloseReason =
+  | 'manual'
+  | 'open-assistant'
+  | 'replace'
+  | 'timeout'
+  | 'unmount';
+
+export interface PushCardPayload<TData = unknown> {
+  id?: string;
+  type: string;
+  data?: TData;
+  autoCloseMs?: number;
+  persist?: boolean;
+  placement?: PushCardPlacement;
+}
+
+export interface PushCardRenderContext<TData = unknown> {
+  container: HTMLElement;
+  payload: PushCardPayload<TData>;
+  data: TData | undefined;
+  close: (reason?: PushCardCloseReason) => void;
+  openAssistant: () => void;
+  updatePosition: () => void;
+}
+
+export type PushCardRenderCleanup = () => void;
+
+export type PushCardRenderer<TData = unknown> = (
+  context: PushCardRenderContext<TData>,
+) => void | PushCardRenderCleanup;
+
 export interface WidgetMountOptions {
   container?: Element | string;
   title?: string;

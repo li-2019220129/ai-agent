@@ -126,7 +126,7 @@ app.post('/api/chat', async (req, res) => {
 });
 
 app.listen(port, () => {
-  console.log(`Smart assistant server running at http://localhost:${port}`);
+  process.stdout.write(`Smart assistant server running at http://localhost:${port}\n`);
 });
 
 function clampAgentCount(value) {

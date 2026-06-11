@@ -3,6 +3,7 @@ import type { StreamChunk } from '../types';
 export async function* createChatStream(
   userInput: string,
   agentCount = 2,
+  signal?: AbortSignal,
 ): AsyncGenerator<StreamChunk> {
   const response = await fetch('/api/chat', {
     method: 'POST',
@@ -13,6 +14,7 @@ export async function* createChatStream(
       message: userInput,
       agentCount,
     }),
+    signal,
   });
 
   if (!response.ok || !response.body) {
@@ -37,7 +39,6 @@ export async function* createChatStream(
       if (!trimmed) {
         continue;
       }
-      console.log('Processing line:', trimmed);
       yield JSON.parse(trimmed) as StreamChunk;
     }
   }
